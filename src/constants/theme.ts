@@ -1,65 +1,55 @@
 /**
- * Below are the colors that are used in the app. The colors are defined in the light and dark mode.
- * There are many other ways to style your app. For example, [Nativewind](https://www.nativewind.dev/), [Tamagui](https://tamagui.dev/), [unistyles](https://unistyl.es/), etc.
+ * Tokens de diseño de Oficios y Servicios.
+ *
+ * Dirección visual: cartelería de oficios. Un azul "overol" para la estructura,
+ * un naranja de señalización reservado para la acción principal y lo urgente,
+ * y un gris azulado frío como papel de fondo.
  */
 
-import '@/global.css';
-
-import { Platform } from 'react-native';
-
-export const Colors = {
-  light: {
-    text: '#000000',
-    background: '#ffffff',
-    backgroundElement: '#F0F0F3',
-    backgroundSelected: '#E0E1E6',
-    textSecondary: '#60646C',
-  },
-  dark: {
-    text: '#ffffff',
-    background: '#000000',
-    backgroundElement: '#212225',
-    backgroundSelected: '#2E3135',
-    textSecondary: '#B0B4BA',
-  },
+export const Palette = {
+  /** Texto principal */
+  ink: '#13202F',
+  /** Azul overol: estructura, navegación, botones secundarios */
+  overol: '#1B3A5C',
+  overolSoft: '#DCE5EF',
+  /** Naranja señal: acción principal y lo que está "en vivo" */
+  senal: '#F2651C',
+  senalSoft: '#FDE6D8',
+  /** Fondo general */
+  paper: '#ECEFF3',
+  surface: '#FFFFFF',
+  line: '#D3DAE3',
+  muted: '#566375',
+  ok: '#1C7C54',
+  okSoft: '#DDF1E7',
+  danger: '#B83228',
+  dangerSoft: '#F8E0DE',
 } as const;
 
-export type ThemeColor = keyof typeof Colors.light & keyof typeof Colors.dark;
-
-export const Fonts = Platform.select({
-  ios: {
-    /** iOS `UIFontDescriptorSystemDesignDefault` */
-    sans: 'system-ui',
-    /** iOS `UIFontDescriptorSystemDesignSerif` */
-    serif: 'ui-serif',
-    /** iOS `UIFontDescriptorSystemDesignRounded` */
-    rounded: 'ui-rounded',
-    /** iOS `UIFontDescriptorSystemDesignMonospaced` */
-    mono: 'ui-monospace',
-  },
-  default: {
-    sans: 'normal',
-    serif: 'serif',
-    rounded: 'normal',
-    mono: 'monospace',
-  },
-  web: {
-    sans: 'var(--font-display)',
-    serif: 'var(--font-serif)',
-    rounded: 'var(--font-rounded)',
-    mono: 'var(--font-mono)',
-  },
-});
+export const Fonts = {
+  display: 'BarlowCondensed_700Bold',
+  displaySemi: 'BarlowCondensed_600SemiBold',
+  regular: 'Barlow_400Regular',
+  medium: 'Barlow_500Medium',
+  semibold: 'Barlow_600SemiBold',
+  bold: 'Barlow_700Bold',
+} as const;
 
 export const Spacing = {
-  half: 2,
-  one: 4,
-  two: 8,
-  three: 16,
-  four: 24,
-  five: 32,
-  six: 64,
+  xs: 4,
+  sm: 8,
+  md: 12,
+  lg: 16,
+  xl: 24,
+  xxl: 32,
 } as const;
 
-export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
-export const MaxContentWidth = 800;
+/** Radios distintos según jerarquía: tarjetas de oficio > tarjetas > campos > chips */
+export const Radius = {
+  tile: 18,
+  card: 12,
+  field: 10,
+  pill: 999,
+} as const;
+
+export const MaxContentWidth = 560;
