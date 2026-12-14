@@ -1,14 +1,18 @@
 import { getCategory, SERVICE_CATEGORIES, type ServiceCategoryId } from '@/constants/services';
 import { randomId } from '@/lib/crypto';
 import { firstName, formatArrival } from '@/lib/format';
-import { DEFAULT_LOCATION, distanceKm, offsetPoint, pointsAlong } from '@/lib/geo';
+import { DEFAULT_LOCATION, distanceKm, estimateTravelMinutes, offsetPoint, pointsAlong } from '@/lib/geo';
 import type { GeoPoint, ServiceRequest, UserRecord } from '@/lib/types';
 
+import { providerTrades } from './auth';
 import { sendMessageAs } from './chat';
 import { db, getById } from './db';
 import { events } from './events';
-import { acceptOfferAs, createRequestAs, makeOfferAs } from './marketplace';
+import { completionCodeFor } from './completion';
+import { acceptOfferAs, completeJobAs, createRequestAs, makeOfferAs } from './marketplace';
 import { shareLiveLocationAs } from './tracking';
+import { arrivedAtOf, MIN_WORK_MS, tripOf } from './trip-plan';
+import { rescheduleArrivalAs, startTripAs } from './trips';
 
 /**
  * Simulador SOLO PARA LA DEMO.
@@ -26,6 +30,14 @@ const DEMO_PROVIDERS: Record<ServiceCategoryId, string[]> = {
   grua: ['Darío Molina', 'Grúas del Oeste', 'Auxilio Panamericana'],
   cloacal: ['Leo Acosta', 'Hidrojet Ruiz', 'Cecilia Ortiz'],
 };
+
+/**
+ * El tercer prestador de cada rubro es impuntual a propósito, para probar el aviso de atraso:
+ * ofrece un horario muy justo, no sale a tiempo, reprograma cuando se le avisa y sale un rato después.
+ */
+function isLateDemo(user: UserRecord) {
+  return Object.values(DEMO_PROVIDERS).some((names) => names[2] === user.name);
+}
 
 const DEMO_CLIENTS = ['Ana Paredes', 'Martín Giménez', 'Sofía López', 'Diego Romero', 'Valeria Núñez', 'Lucas Farías'];
 
@@ -66,6 +78,9 @@ const PROVIDER_GREETINGS = [
   (client: string, arrival: string) =>
     `Hola ${client}, gracias por elegirme. Calculo llegar ${arrival}. ¿Me pasás alguna referencia para encontrarte?`,
 ];
+
+const LATE_PROVIDER_GREETING = (client: string, arrival: string) =>
+  `Hola ${client}, gracias por elegirme. Termino un trabajo y voy, llego ${arrival}.`;
 
 const PROVIDER_REPLIES = [
   'Dale, perfecto.',
@@ -165,10 +180,19 @@ function scheduleDemoOffers(request: ServiceRequest, alreadyOffered: Set<string>
       // Cada prestador ficticio está a unos km del cliente (la ubicación viaja con la oferta).
       const location = offsetPoint(request.location, rand(1.2, 6), landBearing());
       const [min, max] = category.priceRange;
+      const travel = estimateTravelMinutes(location, request.location);
+      const late = isLateDemo(provider);
+      const now = Date.now();
+      // El impuntual ofrece llegar casi sin margen: en ~3 min ya no le da el tiempo y salta el aviso.
+      const arrivalAt = late
+        ? Math.ceil((now + (travel + 3) * 60_000) / 60_000) * 60_000
+        : roundTo(now + Math.max(rand(15, 90), travel + 5) * 60_000, 5 * 60_000);
       makeOfferAs({ ...db.read().users[provider.id], location }, request.id, {
         price: roundTo(rand(min, max), 500),
-        arrivalAt: roundTo(Date.now() + rand(15, 90) * 60_000, 5 * 60_000),
-        note: pick(['Tengo los repuestos en la camioneta.', 'Matriculado/a, con garantía.', '', 'Puedo ir ya mismo.']),
+        arrivalAt,
+        note: late
+          ? 'Llego rapidísimo.'
+          : pick(['Tengo los repuestos en la camioneta.', 'Matriculado/a, con garantía.', '', 'Puedo ir ya mismo.']),
       });
     });
     delay += rand(3500, 7000);
@@ -202,8 +226,7 @@ function createDemoJob(user: UserRecord, category: ServiceCategoryId, silent: bo
 }
 
 function seedJobsFor(user: UserRecord) {
-  if (!user.isProvider) return;
-  for (const category of user.trades) {
+  for (const category of providerTrades(user)) {
     const open = Object.values(db.read().requests).filter(
       (r) => r.category === category && r.status === 'open' && isDemo(r.clientId),
     ).length;
@@ -269,6 +292,46 @@ function simulateDrive(requestId: string, from: GeoPoint) {
   step();
 }
 
+/**
+ * Próximo paso del prestador ficticio con un trabajo aceptado:
+ * - puntual: inicia el viaje y maneja hasta el cliente;
+ * - impuntual: espera el aviso de atraso, reprograma y sale un rato después.
+ */
+function demoProviderProceed(requestId: string, delayMs: number) {
+  later(delayMs, () => {
+    const request = db.read().requests[requestId];
+    if (!request || request.status !== 'assigned' || !isDemo(request.providerId)) return;
+    const provider = db.read().users[request.providerId!];
+    const trip = tripOf(request);
+    const record = getById(db.read().tracking, requestId);
+    if (!trip || record?.arrivedAt) return;
+    const offer = request.acceptedOfferId ? getById(db.read().offers, request.acceptedOfferId) : undefined;
+    const from = record?.location ?? offer?.providerLocation ?? offsetPoint(request.location, 3, landBearing());
+
+    if (trip.startedAt) return simulateDrive(requestId, from);
+
+    if (!isLateDemo(provider) || trip.reschedules > 0) {
+      startTripAs(provider, requestId);
+      later(1000, () => simulateDrive(requestId, from));
+      return;
+    }
+
+    // Impuntual con el aviso ya recibido: elige un horario nuevo y sale en un rato.
+    if (trip.lateNoticeAt) {
+      const travel = estimateTravelMinutes(offer?.providerLocation, request.location);
+      const newArrival = roundTo(Date.now() + (travel + 15) * 60_000, 5 * 60_000);
+      rescheduleArrivalAs(provider, requestId, newArrival);
+      sendMessageAs(provider, requestId, `Perdón, me demoré. Llego ${formatArrival(newArrival)}.`);
+      demoProviderProceed(requestId, rand(60_000, 90_000));
+    }
+    // Si todavía no le llegó el aviso, espera (lo dispara el evento lateNotice).
+  });
+}
+
+/** Lo que tarda de más el prestador ficticio sobre el mínimo de 15 minutos. */
+const DEMO_FINISH_EXTRA_MS = 60_000;
+const CODE_REQUEST = '¡Listo, ya terminé! ¿Me pasás el código de 4 números que te aparece en el pedido?';
+
 /* ---------------- Ciclo de vida ---------------- */
 
 export function startSimulator(userId: string) {
@@ -279,7 +342,37 @@ export function startSimulator(userId: string) {
 
   const me = () => db.read().users[userId];
 
+  // Cierre con código en la demo (se revisa cada 20 s, no con timers largos, para sobrevivir a una recarga):
+  // - prestador ficticio: pasados los 15 min de llegar, pide el código por chat (vos se lo escribís);
+  // - cliente ficticio: pasados los 15 min de tu llegada, te escribe el código.
+  const finishTimer = setInterval(() => {
+    const now = Date.now();
+    const { requests, messages } = db.read();
+    for (const r of Object.values(requests)) {
+      if (r.status !== 'assigned') continue;
+      const arrivedAt = arrivedAtOf(r);
+      if (arrivedAt === null || now < arrivedAt + MIN_WORK_MS + DEMO_FINISH_EXTRA_MS) continue;
+      const said = (senderId: string, needle: string) =>
+        Object.values(messages).some((m) => m.requestId === r.id && m.senderId === senderId && m.text.includes(needle));
+      try {
+        if (r.clientId === userId && isDemo(r.providerId) && !said(r.providerId!, CODE_REQUEST)) {
+          sendMessageAs(db.read().users[r.providerId!], r.id, CODE_REQUEST);
+        }
+        if (r.providerId === userId && isDemo(r.clientId)) {
+          const code = completionCodeFor(r);
+          if (code && !said(r.clientId, code)) {
+            sendMessageAs(db.read().users[r.clientId], r.id, `¡Quedó perfecto, gracias! El código para cerrar es ${code}.`);
+          }
+        }
+      } catch (e) {
+        if (__DEV__) console.log('[demo]', (e as Error).message);
+      }
+    }
+  }, 20_000);
+
   unsubscribers = [
+    () => clearInterval(finishTimer),
+
     // El usuario pidió un servicio: los prestadores ficticios del rubro ofertan.
     events.on('requestCreated', ({ request }) => {
       if (request.clientId === userId) scheduleDemoOffers(request);
@@ -290,12 +383,37 @@ export function startSimulator(userId: string) {
       if (request.clientId !== userId || !isDemo(offer.providerId)) return;
       later(rand(1500, 2500), () => {
         const provider = db.read().users[offer.providerId];
-        const greeting = pick(PROVIDER_GREETINGS)(firstName(me().name), formatArrival(offer.arrivalAt));
-        sendMessageAs(provider, request.id, greeting);
+        const greet = isLateDemo(provider) ? LATE_PROVIDER_GREETING : pick(PROVIDER_GREETINGS);
+        sendMessageAs(provider, request.id, greet(firstName(me().name), formatArrival(offer.arrivalAt)));
       });
-      // Sale para allá: empieza a compartir su ubicación en vivo.
-      const from = offer.providerLocation ?? offsetPoint(request.location, 3, landBearing());
-      later(rand(4000, 5500), () => simulateDrive(request.id, from));
+      // Inicia el viaje: desde ahí el usuario lo ve en el mapa.
+      demoProviderProceed(request.id, rand(4000, 5500));
+    }),
+
+    // El prestador ficticio no salió a tiempo y le llegó el aviso: reprograma.
+    events.on('lateNotice', ({ request }) => {
+      if (request.clientId === userId && isDemo(request.providerId)) {
+        demoProviderProceed(request.id, rand(10_000, 15_000));
+      }
+    }),
+
+    // El usuario canceló con un prestador ficticio: los demás vuelven a ofertar.
+    events.on('requestReopened', ({ request, releasedProviderId }) => {
+      if (request.clientId === userId) scheduleDemoOffers(request, new Set([releasedProviderId]));
+    }),
+
+    // El usuario (como prestador) inició el viaje o reprogramó: el cliente ficticio responde.
+    events.on('tripStarted', ({ request }) => {
+      if (request.providerId !== userId || !isDemo(request.clientId)) return;
+      later(rand(2000, 3500), () => {
+        sendMessageAs(db.read().users[request.clientId], request.id, '¡Genial! Te sigo en el mapa.');
+      });
+    }),
+    events.on('arrivalRescheduled', ({ request, offer }) => {
+      if (request.providerId !== userId || !isDemo(request.clientId)) return;
+      later(rand(2000, 3500), () => {
+        sendMessageAs(db.read().users[request.clientId], request.id, `Ok, te espero ${formatArrival(offer.arrivalAt)}.`);
+      });
     }),
 
     // El usuario (como prestador) ofertó a un cliente ficticio: el cliente la acepta.
@@ -316,6 +434,19 @@ export function startSimulator(userId: string) {
       if (message.senderId !== userId) return;
       const counterpartId = request.clientId === userId ? request.providerId : request.clientId;
       if (!counterpartId || !isDemo(counterpartId)) return;
+      // Le pasaste el código al prestador ficticio: lo ingresa en "su celular".
+      const typed = request.clientId === userId ? message.text.match(/\b\d{4}\b/)?.[0] : undefined;
+      if (typed) {
+        later(rand(2000, 3500), () => {
+          const provider = db.read().users[counterpartId];
+          try {
+            completeJobAs(provider, request.id, typed);
+          } catch (e) {
+            sendMessageAs(provider, request.id, `No me toma el código: "${(e as Error).message}"`);
+          }
+        });
+        return;
+      }
       later(rand(2000, 3500), () => {
         const counterpart = db.read().users[counterpartId];
         const replies = request.clientId === userId ? PROVIDER_REPLIES : CLIENT_REPLIES;
@@ -334,23 +465,19 @@ export function startSimulator(userId: string) {
   for (const request of Object.values(requests)) {
     if (request.clientId !== userId || request.status !== 'open') continue;
     if (Date.now() - request.createdAt > 60 * 60_000) continue;
+    // Las ofertas "no elegidas" de un pedido que volvió a abrirse no cuentan: esos prestadores pueden ofertar de nuevo.
     const offered = new Set(
       Object.values(offers)
-        .filter((o) => o.requestId === request.id)
+        .filter((o) => o.requestId === request.id && o.status !== 'rejected')
         .map((o) => o.providerId),
     );
     scheduleDemoOffers(request, offered);
   }
 
-  // Si se cerró la app con un prestador ficticio en camino, sigue viaje desde donde estaba.
-  const { tracking } = db.read();
+  // Si se cerró la app con un prestador ficticio asignado, retoma: sale, sigue viaje o reprograma.
   for (const request of Object.values(requests)) {
     if (request.clientId !== userId || request.status !== 'assigned' || !isDemo(request.providerId)) continue;
-    const record = getById(tracking, request.id);
-    if (record?.arrivedAt) continue;
-    const offer = request.acceptedOfferId ? getById(offers, request.acceptedOfferId) : undefined;
-    const from = record?.location ?? offer?.providerLocation;
-    if (from) later(1000, () => simulateDrive(request.id, from));
+    demoProviderProceed(request.id, 1000);
   }
 
   seedJobsFor(me());
@@ -358,7 +485,8 @@ export function startSimulator(userId: string) {
   // Simula la push de un pedido nuevo que llega mientras el prestador usa la app.
   later(30_000, () => {
     const user = me();
-    if (user?.isProvider && user.trades.length) createDemoJob(user, pick(user.trades), false);
+    const trades = user ? providerTrades(user) : [];
+    if (user && trades.length) createDemoJob(user, pick(trades), false);
   });
 
   return stopSimulator;

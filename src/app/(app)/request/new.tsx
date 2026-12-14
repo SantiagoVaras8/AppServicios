@@ -28,11 +28,15 @@ const PLACEHOLDERS: Record<ServiceCategoryId, string> = {
 
 export default function NewRequestScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ category?: string }>();
+  const params = useLocalSearchParams<{ category?: string; subtype?: string }>();
   const [category, setCategory] = useState<ServiceCategoryId>(
     isCategoryId(params.category) ? params.category : 'cerrajeria',
   );
-  const [subtype, setSubtype] = useState<string | null>(null);
+  // La variante puede venir elegida desde Servicios; solo se acepta si existe para ese servicio.
+  const [subtype, setSubtype] = useState<string | null>(() => {
+    if (!isCategoryId(params.category)) return null;
+    return getCategory(params.category).subtypes?.some((s) => s.id === params.subtype) ? (params.subtype ?? null) : null;
+  });
   const [description, setDescription] = useState('');
   const [addressNote, setAddressNote] = useState('');
   const [useDemoLocation, setUseDemoLocation] = useState(false);

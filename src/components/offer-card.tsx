@@ -6,7 +6,7 @@ import { Card } from '@/components/ui/card';
 import { AppText } from '@/components/ui/text';
 import { Palette, Spacing } from '@/constants/theme';
 import type { OfferView } from '@/lib/backend';
-import { formatArrival, formatPrice, minutesUntil } from '@/lib/format';
+import { firstName, formatArrival, formatPrice, minutesUntil } from '@/lib/format';
 import { formatDistance } from '@/lib/geo';
 
 type Props = {
@@ -14,9 +14,11 @@ type Props = {
   onAccept?: () => void;
   accepting?: boolean;
   highlight?: string | null;
+  /** El prestador tomó otro trabajo y ya no llega a este horario: se muestra apagada y sin "Aceptar". */
+  expired?: boolean;
 };
 
-export function OfferCard({ offer, onAccept, accepting, highlight }: Props) {
+export function OfferCard({ offer, onAccept, accepting, highlight, expired }: Props) {
   const minutes = minutesUntil(offer.arrivalAt);
   const trackRecord =
     offer.provider.jobsDone > 0
@@ -24,8 +26,16 @@ export function OfferCard({ offer, onAccept, accepting, highlight }: Props) {
       : 'Nuevo en la app';
 
   return (
-    <Card style={styles.card}>
-      {highlight ? (
+    <Card style={expired ? { ...styles.card, ...styles.expired } : styles.card}>
+      {expired ? (
+        <View style={styles.expiredTag}>
+          <MaterialCommunityIcons name="clock-remove-outline" size={16} color={Palette.muted} />
+          <AppText variant="label" color={Palette.muted}>
+            Caducó
+          </AppText>
+        </View>
+      ) : null}
+      {highlight && !expired ? (
         <View style={styles.highlight}>
           <AppText variant="label" color="#9A3A08">
             {highlight}
@@ -55,7 +65,13 @@ export function OfferCard({ offer, onAccept, accepting, highlight }: Props) {
 
       {offer.note ? <AppText color={Palette.muted}>“{offer.note}”</AppText> : null}
 
-      {onAccept ? (
+      {expired ? (
+        <AppText variant="caption" color={Palette.muted}>
+          {firstName(offer.provider.name)} tomó otro trabajo y ya no llega a este horario.
+        </AppText>
+      ) : null}
+
+      {onAccept && !expired ? (
         <Button label="Aceptar oferta" onPress={onAccept} loading={accepting} style={styles.button} />
       ) : null}
     </Card>
@@ -69,4 +85,6 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   arrival: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   button: { marginTop: 2 },
+  expired: { opacity: 0.65 },
+  expiredTag: { flexDirection: 'row', alignItems: 'center', gap: 4 },
 });

@@ -3,44 +3,28 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
+import { ArrivalPicker, resolveArrival, type ArrivalChoice } from '@/components/arrival-picker';
+import { FinishJobCard } from '@/components/finish-job-card';
 import { LiveShareCard } from '@/components/live-share-card';
 import { LocationCard } from '@/components/location-card';
 import { ServiceIcon } from '@/components/service-icon';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Chip } from '@/components/ui/chip';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Screen } from '@/components/ui/screen';
 import { OfferStatusPill, RequestStatusPill } from '@/components/ui/status-pill';
 import { AppText } from '@/components/ui/text';
 import { TextField } from '@/components/ui/text-field';
+import { TripPlanCard } from '@/components/trip-plan-card';
 import { getCategory, serviceLabel } from '@/constants/services';
 import { Palette, Spacing } from '@/constants/theme';
 import { useAction, useQuery } from '@/hooks/use-api';
 import { api } from '@/lib/backend';
 import { confirmAction } from '@/lib/confirm';
-import { formatArrival, formatPrice, formatRelative, formatTime } from '@/lib/format';
-import { formatDistance } from '@/lib/geo';
+import { firstName, formatArrival, formatPrice, formatRelative, formatTime } from '@/lib/format';
+import { formatDistance, travelMinutesForKm } from '@/lib/geo';
 import { LIMITS } from '@/lib/validation';
 import { useSession } from '@/providers/auth-provider';
-
-const QUICK_TIMES = [30, 45, 60, 90, 120, 180];
-
-function quickLabel(min: number) {
-  if (min < 60) return `En ${min} min`;
-  const h = min / 60;
-  return `En ${h % 1 === 0 ? h : h.toFixed(1).replace('.', ',')} h`;
-}
-
-/** "18:30" -> próxima ocurrencia de esa hora (hoy o mañana). */
-function parseTime(value: string): number | null {
-  const match = /^([01]?\d|2[0-3])[:.]([0-5]\d)$/.exec(value.trim());
-  if (!match) return null;
-  const d = new Date();
-  d.setHours(Number(match[1]), Number(match[2]), 0, 0);
-  if (d.getTime() < Date.now()) d.setDate(d.getDate() + 1);
-  return d.getTime();
-}
 
 export default function JobDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -54,8 +38,7 @@ export default function JobDetailScreen() {
 
   const [editing, setEditing] = useState(false);
   const [price, setPrice] = useState('');
-  const [quick, setQuick] = useState<number | null>(60);
-  const [customTime, setCustomTime] = useState('');
+  const [arrival, setArrival] = useState<ArrivalChoice>({ quick: 60, customTime: '' });
   const [note, setNote] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -78,16 +61,18 @@ export default function JobDetailScreen() {
 
   const label = serviceLabel(job.category, job.subtype);
   const myOffer = job.myOffer;
-  const canOffer = job.status === 'open' && (!myOffer || myOffer.status !== 'accepted');
+  const released = !job.assignedToMe && myOffer?.status === 'released';
+  const canOffer = job.status === 'open' && !released && (!myOffer || myOffer.status !== 'accepted');
   const showForm = canOffer && (!myOffer || myOffer.status !== 'pending' || editing);
   const [min, max] = getCategory(job.category).priceRange;
+  // Elegido y todavía sin iniciar el viaje: la acción principal es "Iniciar viaje".
+  const notStarted = !!job.plan && !job.plan.startedAt;
 
   function startEditing() {
     if (myOffer) {
       setPrice(String(myOffer.price));
       setNote(myOffer.note);
-      setQuick(null);
-      setCustomTime(formatTime(myOffer.arrivalAt));
+      setArrival({ quick: null, customTime: formatTime(myOffer.arrivalAt) });
     }
     setEditing(true);
   }
@@ -95,7 +80,7 @@ export default function JobDetailScreen() {
   async function submit() {
     setLocalError(null);
     const amount = Number(price.replace(/\D/g, ''));
-    const arrivalAt = customTime.trim() ? parseTime(customTime) : quick ? Date.now() + quick * 60_000 : null;
+    const arrivalAt = resolveArrival(arrival);
     if (!amount) return setLocalError('Ingresá el precio.');
     if (!arrivalAt) return setLocalError('Elegí a qué hora podés ir (por ejemplo 18:30).');
     const result = await offer.run(id, { price: amount, arrivalAt, note });
@@ -150,13 +135,29 @@ export default function JobDetailScreen() {
             <AppText variant="title">¡Te eligieron!</AppText>
             {myOffer ? (
               <AppText color={Palette.muted}>
-                {formatPrice(myOffer.price)} en efectivo. Llegada {formatArrival(myOffer.arrivalAt)}.
+                {formatPrice(myOffer.price)} en efectivo.
+                {notStarted ? '' : ` Llegada ${formatArrival(myOffer.arrivalAt)}.`}
               </AppText>
             ) : null}
           </Card>
-          <LiveShareCard requestId={job.id} clientName={job.client.name} live={tracking?.live ?? null} />
-          <Button label="Abrir chat" icon="message-text-outline" onPress={() => router.push(`/chat/${job.id}`)} />
-          <Button label="Ver mapa" variant="secondary" icon="map-outline" onPress={() => router.push(`/map/${job.id}`)} />
+          {notStarted && job.plan ? (
+            <TripPlanCard requestId={job.id} clientName={job.client.name} plan={job.plan} />
+          ) : (
+            <LiveShareCard requestId={job.id} clientName={job.client.name} live={tracking?.live ?? null} />
+          )}
+          {job.plan?.arrivedAt ? <FinishJobCard requestId={job.id} clientName={job.client.name} plan={job.plan} /> : null}
+          <Button
+            label="Abrir chat"
+            variant={notStarted ? 'secondary' : 'primary'}
+            icon="message-text-outline"
+            onPress={() => router.push(`/chat/${job.id}`)}
+          />
+          <Button
+            label="Ver mapa"
+            variant={notStarted ? 'outline' : 'secondary'}
+            icon="map-outline"
+            onPress={() => router.push(`/map/${job.id}`)}
+          />
         </View>
       ) : null}
 
@@ -171,9 +172,17 @@ export default function JobDetailScreen() {
         <Card>
           <OfferStatusPill status={myOffer.status} />
           <AppText color={Palette.muted}>
-            {myOffer.status === 'rejected'
-              ? 'El cliente eligió otra oferta o canceló el pedido.'
-              : 'Retiraste tu oferta.'}
+            {myOffer.status === 'released'
+              ? `${firstName(job.client.name)} canceló con vos: no iniciaste el viaje a tiempo o no le servía el nuevo horario. El pedido volvió a recibir ofertas de otros prestadores.`
+              : myOffer.status === 'expired' && job.status === 'open'
+                ? 'Caducó porque se superponía con un trabajo que te aceptaron. Si te da el tiempo para un horario más tarde, podés mandar una oferta nueva.'
+                : myOffer.status === 'expired'
+                  ? 'Caducó porque se superponía con un trabajo que te aceptaron.'
+                  : myOffer.status === 'rejected' && job.status === 'open'
+                ? 'El pedido volvió a buscar prestadores: podés mandar una oferta nueva.'
+                : myOffer.status === 'rejected'
+                  ? 'El cliente eligió otra oferta o canceló el pedido.'
+                  : 'Retiraste tu oferta.'}
           </AppText>
         </Card>
       ) : null}
@@ -211,33 +220,14 @@ export default function JobDetailScreen() {
             error={fields?.price}
             hint="Incluí mano de obra y materiales si los llevás."
           />
-          <View style={styles.block}>
-            <AppText variant="label">¿Cuándo podés ir?</AppText>
-            <View style={styles.chips}>
-              {QUICK_TIMES.map((m) => (
-                <Chip
-                  key={m}
-                  role="radio"
-                  icon="clock-outline"
-                  label={quickLabel(m)}
-                  selected={quick === m && !customTime}
-                  onPress={() => {
-                    setQuick(m);
-                    setCustomTime('');
-                  }}
-                />
-              ))}
-            </View>
-            <TextField
-              label="O elegí una hora"
-              value={customTime}
-              onChangeText={setCustomTime}
-              placeholder="18:30"
-              keyboardType="numbers-and-punctuation"
-              maxLength={5}
-              error={fields?.arrivalAt}
-            />
-          </View>
+          <ArrivalPicker
+            label="¿A qué hora llegás?"
+            hint="Es tu horario comprometido. Si no iniciás el viaje a tiempo, le avisamos al cliente y te pedimos que lo reprogrames."
+            value={arrival}
+            onChange={setArrival}
+            error={fields?.arrivalAt}
+            travelMinutes={job.distanceKm !== null ? travelMinutesForKm(job.distanceKm) : null}
+          />
           <TextField
             label="Comentario (opcional)"
             value={note}
@@ -263,8 +253,6 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
   flex: { flex: 1 },
   section: { gap: Spacing.md, marginTop: Spacing.sm },
-  block: { gap: Spacing.sm },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   factRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   error: { backgroundColor: Palette.dangerSoft, padding: 12, borderRadius: 10 },
 });

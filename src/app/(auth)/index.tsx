@@ -1,5 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import { useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -7,9 +8,12 @@ import { Button } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
 import { SERVICE_CATEGORIES } from '@/constants/services';
 import { Fonts, MaxContentWidth, Palette, Radius, Spacing } from '@/constants/theme';
+import { useAuth } from '@/providers/auth-provider';
 
 export default function WelcomeScreen() {
   const router = useRouter();
+  const { signInAsDemoReviewer } = useAuth();
+  const [reviewerLoading, setReviewerLoading] = useState(false);
 
   return (
     <View style={styles.root}>
@@ -56,6 +60,24 @@ export default function WelcomeScreen() {
                 Disponible próximamente
               </AppText>
             </View>
+            {/* Solo en desarrollo: en un build de producción este botón no existe y el backend lo rechaza. */}
+            {__DEV__ ? (
+              <Button
+                label="Entrar como revisor (solo demo)"
+                variant="ghost"
+                compact
+                icon="shield-account-outline"
+                loading={reviewerLoading}
+                onPress={async () => {
+                  setReviewerLoading(true);
+                  try {
+                    await signInAsDemoReviewer();
+                  } finally {
+                    setReviewerLoading(false);
+                  }
+                }}
+              />
+            ) : null}
           </View>
         </ScrollView>
       </SafeAreaView>

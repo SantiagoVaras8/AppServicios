@@ -19,6 +19,22 @@ const ICONS: Record<AppNotification['kind'], ComponentProps<typeof MaterialCommu
   offer_accepted: 'handshake-outline',
   new_message: 'message-text-outline',
   provider_arrived: 'map-marker-check-outline',
+  trip_started: 'navigation-variant-outline',
+  arrival_late: 'clock-alert-outline',
+  arrival_rescheduled: 'calendar-clock',
+  reschedule_needed: 'clock-alert-outline',
+  job_released: 'account-cancel-outline',
+  application_approved: 'check-decagram-outline',
+  application_changes: 'file-edit-outline',
+  application_rejected: 'file-cancel-outline',
+  provider_suspended: 'account-cancel-outline',
+  provider_reinstated: 'account-check-outline',
+  criminal_record_expiring: 'file-clock-outline',
+  provider_unavailable: 'account-alert-outline',
+  job_completed: 'check-circle-outline',
+  finish_reminder: 'hammer-wrench',
+  completion_code_failed: 'lock-alert-outline',
+  job_auto_closed: 'clock-check-outline',
 };
 
 function routeFor(n: AppNotification): Href {
@@ -31,7 +47,28 @@ function routeFor(n: AppNotification): Href {
     case 'new_message':
       return `/chat/${n.requestId}`;
     case 'provider_arrived':
+    case 'trip_started':
       return `/map/${n.requestId}`;
+    case 'arrival_late':
+    case 'arrival_rescheduled':
+      return `/request/${n.requestId}`;
+    case 'reschedule_needed':
+    case 'job_released':
+      return `/job/${n.requestId}`;
+    case 'application_approved':
+    case 'application_changes':
+    case 'application_rejected':
+    case 'provider_suspended':
+    case 'provider_reinstated':
+    case 'criminal_record_expiring':
+      return '/account/provider';
+    case 'provider_unavailable':
+    case 'job_completed':
+    case 'completion_code_failed':
+      return `/request/${n.requestId}`;
+    case 'finish_reminder':
+    case 'job_auto_closed':
+      return `/job/${n.requestId}`;
   }
 }
 
@@ -47,7 +84,7 @@ export function NotificationBanner() {
   const [since] = useState(() => Date.now());
   const { data } = useQuery(api.listNotifications);
   const latest = data?.find((n) => !n.read && n.createdAt >= since) ?? null;
-  const onSameScreen = !!latest && pathname.includes(latest.requestId);
+  const onSameScreen = !!latest && !!latest.requestId && pathname.includes(latest.requestId);
   const shown = latest && !onSameScreen ? latest : null;
 
   const [offset] = useState(() => new Animated.Value(-160));

@@ -11,9 +11,10 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Screen } from '@/components/ui/screen';
 import { AppText } from '@/components/ui/text';
 import { Fonts, MaxContentWidth, Palette, Radius, Spacing } from '@/constants/theme';
-import { useQuery } from '@/hooks/use-api';
+import { useAction, useQuery } from '@/hooks/use-api';
 import { useNow } from '@/hooks/use-now';
 import { api, type Tracking } from '@/lib/backend';
+import { confirmAction } from '@/lib/confirm';
 import { firstName, formatAgo, formatArrival, formatMinutes, formatTime } from '@/lib/format';
 import { formatDistance } from '@/lib/geo';
 import { isStale, tripStage } from '@/lib/trip';
@@ -24,7 +25,8 @@ type Copy = { status: string; icon: IconName | 'live'; tone: string; title: stri
 /** Textos del panel según quién mira y en qué etapa está el viaje. */
 function describe(data: Tracking, now: number): Copy {
   const live = data.live;
-  const stage = tripStage(live);
+  const plan = data.plan;
+  const stage = tripStage(live, plan?.startedAt);
   const provider = firstName(data.provider.name);
   const client = firstName(data.client.name);
   const isClient = data.role === 'client';
@@ -38,6 +40,44 @@ function describe(data: Tracking, now: number): Copy {
       tone: Palette.ok,
       title: isClient ? `${provider} está en la puerta` : `Llegaste a lo de ${client}`,
       body: `Llegada a las ${formatTime(live.arrivedAt)}.`,
+    };
+  }
+
+  if (stage === 'not_started') {
+    const delayed = !!plan && (plan.late || plan.overdue);
+    if (delayed) {
+      return {
+        status: 'Demorado',
+        icon: 'clock-alert-outline',
+        tone: Palette.danger,
+        title: isClient ? `${provider} no llega ${scheduled}` : `No llegás ${scheduled}`,
+        body: isClient
+          ? 'Todavía no salió. Le pedimos que reprograme el horario y te avisamos el nuevo.'
+          : `Tenés unos ${plan.travelMinutes} min de viaje. Reprogramá el horario desde el pedido o iniciá el viaje ya.`,
+      };
+    }
+    return {
+      status: 'Esperando salida',
+      icon: 'clock-outline',
+      tone: Palette.muted,
+      title: isClient ? `${provider} llega ${scheduled}` : `Tenés que estar ${scheduled}`,
+      body: isClient
+        ? 'Cuando inicie el viaje vas a ver su ubicación en tiempo real.'
+        : plan
+          ? `Viaje estimado: unos ${plan.travelMinutes} min, salí antes de las ${formatTime(plan.departBy)}. ${client} te ve recién cuando inicies el viaje.`
+          : `${client} te ve recién cuando inicies el viaje.`,
+    };
+  }
+
+  if (stage === 'starting') {
+    return {
+      status: 'En camino',
+      icon: 'live',
+      tone: Palette.senal,
+      title: isClient ? `${provider} salió para allá` : 'Iniciaste el viaje',
+      body: isClient
+        ? 'Esperando su primera ubicación…'
+        : 'Activando tu ubicación en vivo. Si no aparece, revisá el permiso de ubicación en el pedido.',
     };
   }
 
@@ -80,13 +120,11 @@ function describe(data: Tracking, now: number): Copy {
   }
 
   return {
-    status: 'Esperando salida',
-    icon: 'clock-outline',
-    tone: Palette.muted,
-    title: isClient ? `${provider} llega ${scheduled}` : `Vas a lo de ${client}`,
-    body: isClient
-      ? 'Cuando salga para allá vas a verlo moverse en el mapa.'
-      : 'Cuando salgas, tu ubicación se comparte sola mientras tengas la app abierta.',
+    status: 'En camino',
+    icon: 'live',
+    tone: Palette.senal,
+    title: isClient ? `${provider} está en camino` : `Vas a lo de ${client}`,
+    body: isClient ? 'Esperando su ubicación…' : `${client} ve tu ubicación en vivo.`,
   };
 }
 
@@ -96,6 +134,7 @@ export default function MapScreen() {
   const { data, error } = useQuery((t) => api.getTracking(t, id));
   const now = useNow(5_000);
   const [panelHeight, setPanelHeight] = useState(260);
+  const start = useAction(api.startTrip);
 
   if (error || !data) {
     return (
@@ -111,6 +150,16 @@ export default function MapScreen() {
 
   const isClient = data.role === 'client';
   const copy = describe(data, now);
+  const canStart = !isClient && !!data.plan && !data.plan.startedAt;
+
+  async function startTrip() {
+    const ok = await confirmAction(
+      'Iniciar viaje',
+      `${firstName(data!.client.name)} va a ver tu ubicación en tiempo real hasta que llegues.`,
+      'Iniciar viaje',
+    );
+    if (ok) await start.run(id);
+  }
   const providerLabel = isClient ? firstName(data.provider.name) : 'Vos';
   const { latitude, longitude } = data.clientLocation;
 
@@ -142,12 +191,25 @@ export default function MapScreen() {
 
           <View style={styles.legend}>
             <LegendItem icon="home-variant" color={Palette.overol} label="Lugar del trabajo" />
-            <LegendItem icon="navigation" color={Palette.senal} label={providerLabel} />
+            {data.providerLocation ? (
+              <LegendItem icon="navigation" color={Palette.senal} label={providerLabel} />
+            ) : null}
           </View>
+
+          {canStart ? (
+            <Button
+              label="Iniciar viaje"
+              icon="navigation-variant-outline"
+              onPress={startTrip}
+              loading={start.pending}
+            />
+          ) : null}
+          {start.error ? <AppText color={Palette.danger}>{start.error.message}</AppText> : null}
 
           <View style={styles.actions}>
             <Button
               label="Abrir chat"
+              variant={canStart ? 'secondary' : 'primary'}
               icon="message-text-outline"
               onPress={() => router.push(`/chat/${id}`)}
               style={styles.flex}

@@ -64,6 +64,10 @@ export function bearingDeg(a: GeoPoint, b: GeoPoint) {
 }
 
 const DEFAULT_SPEED_KMH = 25;
+/** Nunca se estima menos que esto: salir, subir al vehículo, estacionar. */
+const MIN_TRAVEL_MINUTES = 5;
+/** Sin ubicación del prestador se supone media hora de viaje. */
+export const DEFAULT_TRAVEL_MINUTES = 30;
 /** Tope de velocidad urbana para el cálculo: evita estimaciones optimistas por un tramo rápido. */
 const MAX_SPEED_KMH = 60;
 const ROAD_FACTOR = 1.3;
@@ -86,6 +90,16 @@ export function estimateEtaMinutes(trail: TrackPoint[], destination: GeoPoint) {
     if (observed > 5) speed = Math.min(observed, MAX_SPEED_KMH);
   }
   return Math.max(1, Math.round((remainingKm / speed) * 60));
+}
+
+/** Minutos de viaje para una distancia en línea recta, a velocidad urbana típica. */
+export function travelMinutesForKm(km: number) {
+  return Math.max(MIN_TRAVEL_MINUTES, Math.ceil(((km * ROAD_FACTOR) / DEFAULT_SPEED_KMH) * 60));
+}
+
+/** Minutos de viaje estimados entre dos puntos (antes de salir, sin datos en vivo). */
+export function estimateTravelMinutes(from: GeoPoint | null | undefined, to: GeoPoint) {
+  return from ? travelMinutesForKm(distanceKm(from, to)) : DEFAULT_TRAVEL_MINUTES;
 }
 
 /** `count` puntos equidistantes a lo largo de un recorrido (el último es el destino). */

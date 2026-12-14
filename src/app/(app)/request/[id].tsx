@@ -16,9 +16,9 @@ import { AppText } from '@/components/ui/text';
 import { serviceLabel } from '@/constants/services';
 import { Palette, Spacing } from '@/constants/theme';
 import { useAction, useQuery } from '@/hooks/use-api';
-import { api, type LiveInfo, type OfferView } from '@/lib/backend';
+import { api, type LiveInfo, type OfferView, type TripPlan } from '@/lib/backend';
 import { confirmAction } from '@/lib/confirm';
-import { formatAgo, formatArrival, formatMinutes, formatPrice, formatRelative, formatTime } from '@/lib/format';
+import { firstName, formatAgo, formatArrival, formatMinutes, formatPrice, formatRelative, formatTime } from '@/lib/format';
 import { formatDistance } from '@/lib/geo';
 import { useNow } from '@/hooks/use-now';
 import { isStale, tripStage } from '@/lib/trip';
@@ -36,7 +36,7 @@ export default function RequestDetailScreen() {
   const now = useNow(5_000);
   const accept = useAction(api.acceptOffer);
   const cancel = useAction(api.cancelRequest);
-  const complete = useAction(api.completeRequest);
+  const release = useAction(api.releaseProvider);
   const [sort, setSort] = useState<Sort>('arrival');
   const [acceptingId, setAcceptingId] = useState<string | null>(null);
 
@@ -53,9 +53,13 @@ export default function RequestDetailScreen() {
     );
   }
 
-  const { request, offers, acceptedOffer } = data;
+  const { request, offers, acceptedOffer, plan, completionCode } = data;
   const label = serviceLabel(request.category, request.subtype);
   const pending = offers.filter((o) => o.status === 'pending');
+  // Caducadas: el prestador tomó otro trabajo que se superpone. Si mandó una nueva, se muestra solo la nueva.
+  const expired = offers.filter(
+    (o) => o.status === 'expired' && !pending.some((p) => p.provider.id === o.provider.id),
+  );
   const sorted = [...pending].sort((a, b) =>
     sort === 'price' ? a.price - b.price : sort === 'arrival' ? a.arrivalAt - b.arrivalAt : b.createdAt - a.createdAt,
   );
@@ -91,16 +95,16 @@ export default function RequestDetailScreen() {
     if (ok) await cancel.run(request.id);
   }
 
-  async function completeRequest() {
+  async function releaseProvider(name: string) {
     const ok = await confirmAction(
-      'Marcar como terminado',
-      'Confirmá que el trabajo está hecho y que ya pagaste en efectivo.',
-      'Terminado',
+      `Cancelar con ${name}`,
+      'Tu pedido vuelve a recibir ofertas de otros prestadores.',
+      'Cancelar con el prestador',
     );
-    if (ok) await complete.run(request.id);
+    if (ok) await release.run(request.id);
   }
 
-  const actionError = accept.error ?? cancel.error ?? complete.error;
+  const actionError = accept.error ?? cancel.error ?? release.error;
 
   return (
     <Screen>
@@ -152,6 +156,9 @@ export default function RequestDetailScreen() {
               ))}
             </>
           )}
+          {expired.map((o) => (
+            <OfferCard key={o.id} offer={o} expired />
+          ))}
           <Button label="Cancelar pedido" variant="danger" onPress={cancelRequest} loading={cancel.pending} />
         </View>
       ) : null}
@@ -167,12 +174,41 @@ export default function RequestDetailScreen() {
             </View>
             <View style={styles.factRow}>
               <MaterialCommunityIcons name="clock-outline" size={20} color={Palette.overol} />
-              <AppText variant="label">Llega {formatArrival(acceptedOffer.arrivalAt)}</AppText>
+              <AppText variant="label">
+                Llega {formatArrival(acceptedOffer.arrivalAt)}
+                {plan?.reschedules ? ' (reprogramado)' : ''}
+              </AppText>
             </View>
           </Card>
-          <TripLine tracking={tracking?.live ?? null} now={now} />
+          <TripLine
+            live={tracking?.live ?? null}
+            plan={plan}
+            provider={firstName(acceptedOffer.provider.name)}
+            now={now}
+          />
+          {plan?.canRelease ? (
+            <Card>
+              <AppText color={Palette.muted}>
+                {plan.noShow && plan.arrivedAt !== null
+                  ? `${firstName(acceptedOffer.provider.name)} marcó que llegó, pero sin GPS que lo confirme. Si no está en tu domicilio, podés cancelar con él.`
+                  : plan.noShow
+                  ? `Pasaron más de 45 minutos del horario y ${firstName(acceptedOffer.provider.name)} todavía no llegó.`
+                  : plan.overdue
+                    ? `Pasó el horario y ${firstName(acceptedOffer.provider.name)} todavía no salió.`
+                    : `${firstName(acceptedOffer.provider.name)} cambió el horario de llegada.`}{' '}
+                Podés seguir esperando o cancelar con este prestador y volver a recibir ofertas.
+              </AppText>
+              <Button
+                label="Cancelar con el prestador y buscar otro"
+                variant="danger"
+                icon="account-cancel-outline"
+                onPress={() => releaseProvider(firstName(acceptedOffer.provider.name))}
+                loading={release.pending}
+              />
+            </Card>
+          ) : null}
           <Button
-            label="Seguir en el mapa"
+            label={plan?.startedAt ? 'Seguir en el mapa' : 'Ver mapa'}
             icon="map-marker-path"
             onPress={() => router.push(`/map/${request.id}`)}
           />
@@ -182,14 +218,20 @@ export default function RequestDetailScreen() {
             icon="message-text-outline"
             onPress={() => router.push(`/chat/${request.id}`)}
           />
-          <Button label="Marcar como terminado" variant="outline" onPress={completeRequest} loading={complete.pending} />
+          {completionCode ? (
+            <CompletionCodeCard code={completionCode} provider={firstName(acceptedOffer.provider.name)} />
+          ) : null}
         </View>
       ) : null}
 
       {request.status === 'completed' && acceptedOffer ? (
         <Card>
           <AppText variant="heading">Trabajo terminado con {acceptedOffer.provider.name}</AppText>
-          <AppText color={Palette.muted}>Pagaste {formatPrice(acceptedOffer.price)} en efectivo.</AppText>
+          <AppText color={Palette.muted}>
+            {request.trip?.completionMethod === 'auto'
+              ? `Se cerró solo: pasaron 4 horas desde que llegó sin que se ingresara tu código. Precio acordado: ${formatPrice(acceptedOffer.price)} en efectivo. Si el trabajo no quedó terminado, podés denunciarlo desde acá.`
+              : `Precio acordado: ${formatPrice(acceptedOffer.price)} en efectivo. Si hubo algún problema, podés denunciarlo desde acá.`}
+          </AppText>
           <Button label="Ver conversación" variant="outline" compact onPress={() => router.push(`/chat/${request.id}`)} />
         </Card>
       ) : null}
@@ -197,15 +239,73 @@ export default function RequestDetailScreen() {
       {request.status === 'cancelled' ? (
         <AppText color={Palette.muted}>Cancelaste este pedido. Podés publicar uno nuevo desde el inicio.</AppText>
       ) : null}
+
+      <ReportLink requestId={request.id} />
     </Screen>
   );
 }
 
+/** Denunciar al prestador de este pedido (asignado, o con el que se canceló). */
+/** Código para cerrar el trabajo: el cliente se lo dice al prestador cuando terminó. */
+function CompletionCodeCard({ code, provider }: { code: string; provider: string }) {
+  return (
+    <Card>
+      <View style={styles.factRow}>
+        <MaterialCommunityIcons name="shield-key-outline" size={22} color={Palette.overol} />
+        <AppText variant="heading" style={styles.flex}>
+          Código para cerrar el trabajo
+        </AppText>
+      </View>
+      <AppText variant="price" style={styles.code} accessibilityLabel={`Código ${code.split('').join(' ')}`}>
+        {code}
+      </AppText>
+      <AppText color={Palette.muted}>
+        Dáselo a {provider} recién cuando el trabajo esté terminado: con este código lo marca como terminado. No lo compartas
+        antes. Si no se ingresa, el pedido se cierra solo 4 horas después de que llegó.
+      </AppText>
+    </Card>
+  );
+}
+
+function ReportLink({ requestId }: { requestId: string }) {
+  const router = useRouter();
+  const { data } = useQuery((t) => api.getReportState(t, requestId));
+  if (!data?.canReport) return null;
+  if (data.existing) {
+    return (
+      <View style={styles.reportRow}>
+        <MaterialCommunityIcons name="flag-outline" size={18} color={Palette.muted} />
+        <AppText variant="caption" style={styles.flex}>
+          {data.existing.status === 'open'
+            ? 'Denunciaste a este prestador. El equipo lo está revisando.'
+            : 'Tu denuncia ya fue revisada por el equipo.'}
+        </AppText>
+      </View>
+    );
+  }
+  return (
+    <Button
+      label={`Denunciar a ${data.providerName ?? 'el prestador'}`}
+      variant="ghost"
+      compact
+      icon="flag-outline"
+      onPress={() => router.push({ pathname: '/report/[id]', params: { id: requestId } })}
+    />
+  );
+}
+
+type TripLineProps = { live: LiveInfo | null; plan: TripPlan | null; provider: string; now: number };
+
 /** Resumen del viaje del prestador, en una línea, como en las apps de viajes. */
-function TripLine({ tracking: live, now }: { tracking: LiveInfo | null; now: number }) {
-  const stage = tripStage(live);
-  let text = 'Todavía no salió. Cuando esté en camino lo vas a ver en el mapa.';
-  if (live && stage === 'arrived' && live.arrivedAt) text = `Llegó a las ${formatTime(live.arrivedAt)}: está en la puerta.`;
+function TripLine({ live, plan, provider, now }: TripLineProps) {
+  const stage = tripStage(live, plan?.startedAt);
+  const delayed = stage === 'not_started' && !!(plan?.late || plan?.overdue);
+  let text = 'Todavía no salió. Cuando inicie el viaje lo vas a ver en el mapa en tiempo real.';
+  if (delayed && plan?.overdue) text = `Pasó el horario y ${provider} todavía no salió.`;
+  else if (delayed && plan) {
+    text = `Se reprograma: ${provider} no llega ${formatArrival(plan.arrivalAt)}. Le pedimos un horario nuevo y te avisamos.`;
+  } else if (stage === 'starting') text = `${provider} salió para allá. Esperando su ubicación…`;
+  else if (live && stage === 'arrived' && live.arrivedAt) text = `Llegó a las ${formatTime(live.arrivedAt)}: está en la puerta.`;
   else if (live && isStale(live, now)) text = `Sin señal desde ${formatAgo(live.updatedAt, now)}.`;
   else if (live && stage === 'arriving') text = `Está a la vuelta (${formatDistance(live.distanceKm)}).`;
   else if (live) {
@@ -213,16 +313,16 @@ function TripLine({ tracking: live, now }: { tracking: LiveInfo | null; now: num
       ? `En camino: llega en ${formatMinutes(live.etaMinutes)} (a ${formatDistance(live.distanceKm)}).`
       : `En camino, a ${formatDistance(live.distanceKm)}.`;
   }
-  const moving = !!live && !live.arrivedAt && !isStale(live, now);
+  const moving = stage === 'starting' || (!!live && !live.arrivedAt && !isStale(live, now));
   return (
     <View style={styles.liveRow} accessibilityLiveRegion="polite">
       {moving ? (
         <LiveDot />
       ) : (
         <MaterialCommunityIcons
-          name={stage === 'arrived' ? 'check-circle' : 'clock-outline'}
+          name={stage === 'arrived' ? 'check-circle' : delayed ? 'clock-alert-outline' : 'clock-outline'}
           size={18}
-          color={stage === 'arrived' ? Palette.ok : Palette.muted}
+          color={stage === 'arrived' ? Palette.ok : delayed ? Palette.danger : Palette.muted}
         />
       )}
       <AppText variant="label" style={styles.flex}>
@@ -235,9 +335,11 @@ function TripLine({ tracking: live, now }: { tracking: LiveInfo | null; now: num
 const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
   flex: { flex: 1 },
+  reportRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   section: { gap: Spacing.md, marginTop: Spacing.sm },
   liveRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   sortRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   factRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  code: { fontSize: 40, letterSpacing: 12, textAlign: 'center' },
   error: { backgroundColor: Palette.dangerSoft, padding: 12, borderRadius: 10 },
 });

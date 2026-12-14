@@ -4,7 +4,6 @@ import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LocationCard } from '@/components/location-card';
-import { ModeSwitch } from '@/components/mode-switch';
 import { RequestCard } from '@/components/request-card';
 import { ServiceIcon } from '@/components/service-icon';
 import { Card } from '@/components/ui/card';
@@ -27,11 +26,10 @@ export function ClientHome() {
 
   const active = (requests ?? []).filter((r) => r.status === 'open' || r.status === 'assigned');
   const myJobsInProgress = feed?.assigned.filter((j) => j.status === 'assigned') ?? [];
+  const approved = user.approvedTrades.length > 0;
 
   return (
     <Screen edges={[]} contentStyle={{ paddingTop: insets.top + Spacing.lg }}>
-      {user.isProvider ? <ModeSwitch /> : null}
-
       <View style={styles.header}>
         <AppText variant="label" color={Palette.muted}>
           Hola, {firstName(user.name)}
@@ -88,6 +86,23 @@ export function ClientHome() {
         </AppText>
       )}
 
+      <Card onPress={() => router.push('/account/provider')} accessibilityLabel={approved ? 'Empezar a trabajar' : 'Generá ganancias con tu oficio'}>
+        <View style={styles.noticeRow}>
+          <View style={styles.earnIcon}>
+            <MaterialCommunityIcons name="cash-multiple" size={22} color="#FFFFFF" />
+          </View>
+          <View style={styles.flex}>
+            <AppText variant="heading">{approved ? '¿Salís a trabajar?' : 'Generá ganancias con tu oficio'}</AppText>
+            <AppText variant="caption">
+              {approved
+                ? 'Entrá al modo trabajo y empezá a recibir pedidos.'
+                : 'Ofrecé tus servicios y recibí pedidos cerca tuyo.'}
+            </AppText>
+          </View>
+          <MaterialCommunityIcons name="chevron-right" size={22} color={Palette.muted} />
+        </View>
+      </Card>
+
       {myJobsInProgress.map((j) => (
         <Card key={j.id} onPress={() => router.push(`/job/${j.id}`)}>
           <View style={styles.noticeRow}>
@@ -124,5 +139,13 @@ const styles = StyleSheet.create({
   tileCtaText: { fontFamily: Fonts.semibold, fontSize: 15, color: Palette.senal },
   section: { gap: Spacing.md },
   noticeRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  earnIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: Palette.senal,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   flex: { flex: 1 },
 });

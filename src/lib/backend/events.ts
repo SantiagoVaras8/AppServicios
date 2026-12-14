@@ -11,6 +11,13 @@ type EventMap = {
   offerAccepted: { offer: Offer; request: ServiceRequest };
   messageSent: { message: Message; request: ServiceRequest };
   profileUpdated: { user: UserRecord };
+  /** El prestador tocó "Iniciar viaje" */
+  tripStarted: { request: ServiceRequest };
+  /** No salió a tiempo: se avisó a ambos que se reprograma */
+  lateNotice: { request: ServiceRequest };
+  arrivalRescheduled: { request: ServiceRequest; offer: Offer };
+  /** El cliente canceló con el prestador y el pedido vuelve a recibir ofertas */
+  requestReopened: { request: ServiceRequest; releasedProviderId: string };
 };
 
 type Handler<K extends keyof EventMap> = (payload: EventMap[K]) => void;

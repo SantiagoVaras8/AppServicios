@@ -1,28 +1,43 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
-import { useNavigation, usePreventRemove } from 'expo-router';
+import { useNavigation, usePreventRemove, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { Linking, Platform, Pressable, StyleSheet, View, type TextInputInstance } from 'react-native';
+import { Linking, Platform, StyleSheet, View, type TextInputInstance } from 'react-native';
 
-import { TradePicker } from '@/components/trade-picker';
+import { IdPhotoCapture } from '@/components/id-photo-capture';
 import { Button } from '@/components/ui/button';
+import { CheckRow } from '@/components/ui/check-row';
 import { Screen } from '@/components/ui/screen';
 import { AppText } from '@/components/ui/text';
 import { TextField } from '@/components/ui/text-field';
-import type { ServiceCategoryId } from '@/constants/services';
-import { Palette, Radius, Spacing } from '@/constants/theme';
+import { Palette, Spacing } from '@/constants/theme';
 import { Card } from '@/components/ui/card';
 import { ApiError, errorMessage } from '@/lib/backend';
 import { DEFAULT_LOCATION } from '@/lib/geo';
+import type { IdPhoto } from '@/lib/id-photo';
 import type { GeoPoint } from '@/lib/types';
 import { validateEmail, validateName, validatePassword, validatePhone } from '@/lib/validation';
 import { useAuth } from '@/providers/auth-provider';
 
 type Errors = Partial<
-  Record<'name' | 'email' | 'phone' | 'password' | 'confirm' | 'trades' | 'location' | 'form', string>
+  Record<
+    | 'name'
+    | 'email'
+    | 'phone'
+    | 'password'
+    | 'confirm'
+    | 'acceptTerms'
+    | 'acceptSensitiveData'
+    | 'idFront'
+    | 'idBack'
+    | 'location'
+    | 'form',
+    string
+  >
 >;
-const STEP_ONE_FIELDS = ['name', 'email', 'phone', 'password', 'confirm'] as const;
-const STEP_TITLES = { 1: 'Crear cuenta', 2: 'Cómo vas a usar la app', 3: 'Tu ubicación' } as const;
+const STEP_ONE_FIELDS = ['name', 'email', 'phone', 'password', 'confirm', 'acceptTerms'] as const;
+const STEP_TWO_FIELDS = ['acceptSensitiveData', 'idFront', 'idBack'] as const;
+const STEP_TITLES = { 1: 'Crear cuenta', 2: 'Tu DNI', 3: 'Tu ubicación' } as const;
 
 type LocationState = 'idle' | 'asking' | 'ready' | 'denied' | 'blocked' | 'error';
 
@@ -35,14 +50,17 @@ const ALLOW_PREVIEW_LOCATION = Platform.OS === 'web' && __DEV__;
 export default function RegisterScreen() {
   const { signUp } = useAuth();
   const navigation = useNavigation();
+  const router = useRouter();
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
-  const [isProvider, setIsProvider] = useState(false);
-  const [trades, setTrades] = useState<ServiceCategoryId[]>([]);
+  const [acceptTerms, setAcceptTerms] = useState(false);
+  const [acceptSensitiveData, setAcceptSensitiveData] = useState(false);
+  const [idFront, setIdFront] = useState<IdPhoto | null>(null);
+  const [idBack, setIdBack] = useState<IdPhoto | null>(null);
   const [errors, setErrors] = useState<Errors>({});
   const [loading, setLoading] = useState(false);
   const [location, setLocation] = useState<GeoPoint | null>(null);
@@ -68,6 +86,7 @@ export default function RegisterScreen() {
       phone: validatePhone(phone),
       password: validatePassword(password),
       confirm: password !== confirm ? 'Las contraseñas no coinciden.' : null,
+      acceptTerms: acceptTerms ? null : 'Tenés que aceptar los Términos y la Política de privacidad.',
     };
     for (const [key, value] of Object.entries(checks)) if (value) e[key as keyof Errors] = value;
     return e;
@@ -80,12 +99,17 @@ export default function RegisterScreen() {
   }
 
   function toLocationStep() {
-    if (isProvider && trades.length === 0) {
-      setErrors({ trades: 'Elegí al menos un oficio.' });
-      return;
-    }
-    setErrors({});
-    setStep(3);
+    const e: Errors = {};
+    if (!acceptSensitiveData) e.acceptSensitiveData = 'Sin este consentimiento no podemos verificar tu identidad.';
+    if (!idFront) e.idFront = 'Falta la foto del frente del DNI.';
+    if (!idBack) e.idBack = 'Falta la foto del dorso del DNI.';
+    setErrors(e);
+    if (!Object.keys(e).length) setStep(3);
+  }
+
+  function setPhoto(side: 'idFront' | 'idBack', photo: IdPhoto | null) {
+    (side === 'idFront' ? setIdFront : setIdBack)(photo);
+    setErrors(({ [side]: _cleared, form: _form, ...rest }) => rest);
   }
 
   async function askLocation() {
@@ -106,6 +130,10 @@ export default function RegisterScreen() {
   }
 
   async function submit() {
+    if (!idFront || !idBack) {
+      setStep(2);
+      return;
+    }
     if (!location) {
       setErrors({ location: 'Para crear la cuenta tenés que permitir el acceso a tu ubicación.' });
       return;
@@ -113,12 +141,22 @@ export default function RegisterScreen() {
     setLoading(true);
     setErrors({});
     try {
-      await signUp({ name, email, phone, password, isProvider, trades, location });
+      await signUp({
+        name,
+        email,
+        phone,
+        password,
+        acceptTerms,
+        acceptSensitiveData,
+        idFront: idFront.base64,
+        idBack: idBack.base64,
+        location,
+      });
     } catch (e) {
       if (e instanceof ApiError && e.fields) {
         setErrors({ ...e.fields, form: e.message });
         if (STEP_ONE_FIELDS.some((f) => e.fields?.[f])) setStep(1);
-        else if (e.fields.trades) setStep(2);
+        else if (STEP_TWO_FIELDS.some((f) => e.fields?.[f])) setStep(2);
       } else {
         setErrors({ form: errorMessage(e) });
       }
@@ -197,6 +235,31 @@ export default function RegisterScreen() {
           returnKeyType="done"
           onSubmitEditing={next}
         />
+        <CheckRow
+          checked={acceptTerms}
+          onPress={() => {
+            setAcceptTerms((v) => !v);
+            setErrors(({ acceptTerms: _a, ...rest }) => rest);
+          }}
+          label="Leí y acepto los Términos y condiciones y la Política de privacidad."
+          error={errors.acceptTerms}>
+          <View style={styles.legalLinks}>
+            <Button
+              label="Términos"
+              variant="ghost"
+              compact
+              icon="file-document-outline"
+              onPress={() => router.push({ pathname: '/legal/[doc]', params: { doc: 'terms' } })}
+            />
+            <Button
+              label="Privacidad"
+              variant="ghost"
+              compact
+              icon="shield-account-outline"
+              onPress={() => router.push({ pathname: '/legal/[doc]', params: { doc: 'privacy' } })}
+            />
+          </View>
+        </CheckRow>
       </Screen>
     );
   }
@@ -262,7 +325,7 @@ export default function RegisterScreen() {
             <Button label="Ya la activé, reintentar" variant="ghost" onPress={askLocation} />
           </Card>
         ) : (
-          <View style={styles.trades}>
+          <View style={styles.stack}>
             {locationState === 'denied' ? (
               <AppText color={Palette.danger}>Sin ubicación no podés crear la cuenta. Tocá de nuevo y elegí Permitir.</AppText>
             ) : null}
@@ -309,31 +372,45 @@ export default function RegisterScreen() {
       }>
       <AppText variant="caption">Paso 2 de 3</AppText>
       <AppText color={Palette.muted}>
-        Con la misma cuenta podés pedir servicios y también ofrecer los tuyos, pero de a uno por vez: dentro de la
-        app cambiás de modo con un interruptor.
+        Cada cuenta corresponde a una persona real: así cuidamos a quienes piden y a quienes trabajan. Sacale una foto
+        a los dos lados de tu DNI.
       </AppText>
 
-      <RoleOption
-        icon="account-search-outline"
-        title="Pedir servicios"
-        body="Publicás lo que necesitás y elegís entre las ofertas que te lleguen."
-        selected
-        locked
-      />
-      <RoleOption
-        icon="toolbox-outline"
-        title="Ofrecer mis servicios"
-        body="Te avisamos cuando alguien cerca necesita tu oficio y le mandás precio y horario."
-        selected={isProvider}
-        onPress={() => setIsProvider((v) => !v)}
+      <Card>
+        <View style={styles.factRow}>
+          <MaterialCommunityIcons name="white-balance-sunny" size={20} color={Palette.overol} />
+          <AppText variant="label" style={styles.flex}>
+            Apoyalo sobre algo liso, con buena luz y sin reflejos.
+          </AppText>
+        </View>
+        <View style={styles.factRow}>
+          <MaterialCommunityIcons name="text-recognition" size={20} color={Palette.overol} />
+          <AppText variant="label" style={styles.flex}>
+            Que se lean todos los datos y no tape nada con los dedos.
+          </AppText>
+        </View>
+      </Card>
+
+      <CheckRow
+        checked={acceptSensitiveData}
+        onPress={() => {
+          setAcceptSensitiveData((v) => !v);
+          setErrors(({ acceptSensitiveData: _a, ...rest }) => rest);
+        }}
+        label="Doy mi consentimiento expreso para que se usen las fotos de mi DNI y mis datos biométricos (verificación facial) solo para verificar mi identidad, como explica la Política de privacidad."
+        error={errors.acceptSensitiveData}
       />
 
-      {isProvider ? (
-        <View style={styles.trades}>
-          <AppText variant="heading">¿Qué oficios hacés?</AppText>
-          <TradePicker value={trades} onChange={setTrades} error={errors.trades} />
-        </View>
-      ) : null}
+      <IdPhotoCapture side="front" value={idFront} onChange={(p) => setPhoto('idFront', p)} error={errors.idFront} />
+      <IdPhotoCapture side="back" value={idBack} onChange={(p) => setPhoto('idBack', p)} error={errors.idBack} />
+
+      <View style={styles.factRow}>
+        <MaterialCommunityIcons name="shield-lock-outline" size={20} color={Palette.muted} />
+        <AppText variant="caption" style={styles.flex}>
+          Las fotos se usan solo para verificar tu identidad y nunca se muestran a otros usuarios. Más adelante vas a
+          confirmar que sos vos con una verificación facial.
+        </AppText>
+      </View>
 
       {errors.form ? (
         <View style={styles.formError} accessibilityLiveRegion="assertive">
@@ -344,56 +421,14 @@ export default function RegisterScreen() {
   );
 }
 
-type RoleOptionProps = {
-  icon: 'account-search-outline' | 'toolbox-outline';
-  title: string;
-  body: string;
-  selected: boolean;
-  locked?: boolean;
-  onPress?: () => void;
-};
-
-function RoleOption({ icon, title, body, selected, locked, onPress }: RoleOptionProps) {
-  return (
-    <Pressable
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked: selected, disabled: locked }}
-      accessibilityLabel={`${title}. ${body}${locked ? '. Siempre incluido' : ''}`}
-      disabled={locked}
-      onPress={onPress}
-      style={({ pressed }) => [styles.option, selected && styles.optionSelected, pressed && { opacity: 0.85 }]}>
-      <MaterialCommunityIcons name={icon} size={28} color={Palette.overol} />
-      <View style={styles.flex}>
-        <AppText variant="heading">{title}</AppText>
-        <AppText variant="caption">{locked ? `${body} Siempre incluido.` : body}</AppText>
-      </View>
-      <MaterialCommunityIcons
-        name={selected ? 'checkbox-marked' : 'checkbox-blank-outline'}
-        size={26}
-        color={locked ? Palette.muted : Palette.overol}
-      />
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   footerRow: { flexDirection: 'row', gap: Spacing.md },
   back: { minWidth: 110 },
-  trades: { gap: Spacing.md },
-  option: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.md,
-    padding: Spacing.lg,
-    borderRadius: Radius.card,
-    borderWidth: 1.5,
-    borderColor: Palette.line,
-    backgroundColor: Palette.surface,
-  },
-  optionSelected: { borderColor: Palette.overol, backgroundColor: '#F4F7FB' },
+  stack: { gap: Spacing.md },
   formError: { backgroundColor: Palette.dangerSoft, padding: 12, borderRadius: 10 },
   factRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  legalLinks: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm },
   locationHero: { alignItems: 'center', gap: Spacing.sm, paddingVertical: Spacing.md },
   locationIcon: {
     width: 80,

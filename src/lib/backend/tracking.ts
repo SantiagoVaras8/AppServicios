@@ -1,19 +1,21 @@
 import { firstName } from '@/lib/format';
-import { approximate, bearingDeg, distanceKm, estimateEtaMinutes, isValidPoint } from '@/lib/geo';
+import { bearingDeg, distanceKm, estimateEtaMinutes, isValidPoint } from '@/lib/geo';
 import type { GeoPoint, LiveTrackingRecord, PublicProfile, ServiceRequest, UserRecord } from '@/lib/types';
 
-import { requireActor, toPublicProfile } from './auth';
+import { requireMember as requireActor, toPublicProfile } from './auth';
 import { addSystemMessage } from './chat';
 import { db, getById } from './db';
 import { ApiError } from './errors';
 import { pushNotification } from './notifications';
+import { planFor, tripOf, type TripPlan } from './trip-plan';
 
 /**
- * Seguimiento en vivo "tipo Uber": una vez aceptada la oferta, el prestador
+ * Seguimiento en vivo "tipo Uber": cuando el prestador elegido toca "Iniciar viaje",
  * comparte su ubicación y el cliente lo ve acercarse.
  *
  * Reglas (las mismas que aplicaría el servidor):
- * - Solo el prestador elegido puede publicar ubicación, y solo mientras el pedido está en curso.
+ * - Solo el prestador elegido puede publicar ubicación, solo con el pedido en curso y el viaje iniciado.
+ * - Antes de iniciar el viaje el cliente no ve nada de la ubicación del prestador.
  * - Solo el cliente y el prestador de ese pedido pueden leerla.
  * - Al terminar el trabajo el recorrido se borra.
  */
@@ -28,6 +30,10 @@ const GPS_NOISE_KM = 0.1;
 const MAX_DISTANCE_FROM_JOB_KM = 150;
 const TRAIL_MAX_POINTS = 60;
 const ARRIVAL_RADIUS_KM = 0.1;
+/** "Llegué" a mano: si el GPS reciente lo ubica más lejos que esto, no se acepta. */
+const MANUAL_ARRIVAL_MAX_KM = 0.5;
+/** Un punto GPS más viejo que esto ya no sirve para confirmar ni para desmentir la llegada. */
+const GPS_FRESH_MS = 2 * 60_000;
 /** Sin noticias del prestador en este tiempo, la UI lo marca como desactualizado. */
 export const STALE_AFTER_MS = 60_000;
 
@@ -54,17 +60,31 @@ function getMyDelivery(actor: UserRecord, requestId: string): ServiceRequest {
   if (request.status !== 'assigned') {
     throw new ApiError('Este trabajo ya no está en curso: dejamos de compartir tu ubicación.', 'conflict');
   }
+  if (!tripOf(request)?.startedAt) {
+    throw new ApiError('Iniciá el viaje para compartir tu ubicación con el cliente.', 'conflict');
+  }
   return request;
 }
 
-function markArrival(request: ServiceRequest, actor: UserRecord) {
+function markArrival(request: ServiceRequest, actor: UserRecord, now: number, method: 'gps' | 'manual') {
+  // Queda registrado en el viaje (el seguimiento se borra al terminar): de acá cuentan los 15 min.
+  db.write((s) => {
+    const r = s.requests[request.id];
+    const trip = tripOf(r);
+    if (trip && !trip.arrivedAt) r.trip = { ...trip, arrivedAt: now, arrivalMethod: method };
+  });
+  const name = firstName(actor.name);
   pushNotification(request.clientId, {
     kind: 'provider_arrived',
-    title: `${firstName(actor.name)} llegó`,
-    body: 'Tu prestador está en la puerta.',
+    title: `${name} llegó`,
+    // Sin GPS que lo confirme, el cliente lo sabe: si no es cierto, puede avisar o denunciar.
+    body: method === 'gps' ? 'Tu prestador está en la puerta.' : `${name} avisó que está en la puerta. Si no es así, escribile por el chat.`,
     requestId: request.id,
   });
-  addSystemMessage(request.id, `${firstName(actor.name)} llegó a la dirección.`);
+  addSystemMessage(
+    request.id,
+    method === 'gps' ? `${name} llegó a la dirección.` : `${name} avisó que llegó (sin ubicación GPS que lo confirme).`,
+  );
 }
 
 export type LivePointInput = { latitude: number; longitude: number; heading?: number | null };
@@ -115,7 +135,7 @@ export function shareLiveLocationAs(actor: UserRecord, requestId: string, input:
     return next;
   });
 
-  if (arrivedNow) markArrival(request, actor);
+  if (arrivedNow) markArrival(request, actor, now, 'gps');
   return record;
 }
 
@@ -129,6 +149,17 @@ export function markArrivedAs(actor: UserRecord, requestId: string) {
   const existing = getById(db.read().tracking, request.id);
   if (existing?.arrivedAt) return existing;
   const now = Date.now();
+  // Si su propio GPS reciente lo ubica lejos, no puede decir que llegó (y empezar a contar los 15 min).
+  const fresh = !!existing && now - existing.updatedAt < GPS_FRESH_MS;
+  if (fresh) {
+    const km = distanceKm(existing.location, request.location);
+    if (km > MANUAL_ARRIVAL_MAX_KM) {
+      throw new ApiError(
+        `Tu ubicación te marca a ${km < 10 ? km.toFixed(1).replace('.', ',') : Math.round(km)} km de la dirección. Cuando estés en la puerta se marca sola.`,
+        'conflict',
+      );
+    }
+  }
   const record = db.write((s) => {
     const next: LiveTrackingRecord = existing
       ? { ...existing, arrivedAt: now }
@@ -145,7 +176,7 @@ export function markArrivedAs(actor: UserRecord, requestId: string) {
     s.tracking[request.id] = next;
     return next;
   });
-  markArrival(request, actor);
+  markArrival(request, actor, now, fresh ? 'gps' : 'manual');
   return record;
 }
 
@@ -153,12 +184,12 @@ export function markArrived(token: string | null, requestId: string) {
   return markArrivedAs(requireActor(token), requestId);
 }
 
-/** Trabajos para los que este prestador tiene que compartir su ubicación ahora. */
+/** Trabajos para los que este prestador tiene que compartir su ubicación ahora (viaje iniciado, sin llegar). */
 export function listActiveDeliveries(token: string | null) {
   const actor = requireActor(token);
   const { requests, tracking } = db.read();
   return Object.values(requests)
-    .filter((r) => r.providerId === actor.id && r.status === 'assigned')
+    .filter((r) => r.providerId === actor.id && r.status === 'assigned' && !!tripOf(r)?.startedAt)
     .filter((r) => !getById(tracking, r.id)?.arrivedAt)
     .map((r) => r.id)
     .sort();
@@ -192,14 +223,14 @@ export type Tracking = {
   client: PublicProfile;
   provider: PublicProfile;
   clientLocation: GeoPoint;
-  /**
-   * Ubicación del prestador: exacta si está compartiendo en vivo; si todavía no salió,
-   * solo la zona aproximada (~1 km) desde donde ofertó, para no exponer su casa.
-   */
+  /** Ubicación del prestador: solo en vivo, desde que inicia el viaje. Antes, null. */
   providerLocation: GeoPoint | null;
   live: LiveInfo | null;
+  /** Horario comprometido de llegada */
   arrivalAt: number | null;
   price: number | null;
+  /** Viaje: si salió, hora límite para salir, atrasos */
+  plan: TripPlan | null;
 };
 
 export function getTracking(token: string | null, requestId: string): Tracking {
@@ -215,7 +246,9 @@ export function getTracking(token: string | null, requestId: string): Tracking {
 
   const { offers, tracking } = db.read();
   const offer = request.acceptedOfferId ? getById(offers, request.acceptedOfferId) : undefined;
-  const record = getById(tracking, request.id);
+  const plan = planFor(request);
+  // Sin viaje iniciado no se expone ninguna ubicación del prestador.
+  const record = plan?.startedAt ? getById(tracking, request.id) : undefined;
 
   const live: LiveInfo | null = record
     ? {
@@ -235,9 +268,10 @@ export function getTracking(token: string | null, requestId: string): Tracking {
     client: profileOf(request.clientId),
     provider: profileOf(request.providerId),
     clientLocation: request.location,
-    providerLocation: live?.location ?? (offer?.providerLocation ? approximate(offer.providerLocation) : null),
+    providerLocation: live?.location ?? null,
     live,
     arrivalAt: offer?.arrivalAt ?? null,
     price: offer?.price ?? null,
+    plan,
   };
 }

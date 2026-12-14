@@ -1,12 +1,19 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState } from 'react-native';
 
+import type { CompletionCodeRecord } from './completion';
 import type {
   AppNotification,
   LiveTrackingRecord,
   Message,
+  ModerationEvent,
   Offer,
+  OutboxMessage,
+  ProviderApplication,
+  Report,
   ServiceRequest,
   UserRecord,
+  VerificationRecord,
 } from '@/lib/types';
 
 /**
@@ -18,6 +25,10 @@ import type {
  */
 
 const STORAGE_KEY = 'oys.db.v1';
+/** Las fotos del DNI van en claves aparte (una por usuario) para no inflar la base principal. */
+export const IDENTITY_KEY_PREFIX = 'oys.identity.';
+/** Fotos de las solicitudes para trabajar: una clave por foto (oys.application.<id>.<tipo>.<n>). */
+export const APPLICATION_KEY_PREFIX = 'oys.application.';
 
 export type SessionRecord = { userId: string; expiresAt: number };
 export type LoginAttempt = { failures: number; lockedUntil: number };
@@ -33,6 +44,18 @@ export type DBState = {
   loginAttempts: Record<string, LoginAttempt>;
   /** Ubicación en vivo por pedido en curso (clave = id del pedido) */
   tracking: Record<string, LiveTrackingRecord>;
+  /** Solicitudes para trabajar como prestador */
+  applications: Record<string, ProviderApplication>;
+  /** Emails y SMS "enviados" (en producción los despacha el servidor) */
+  outbox: Record<string, OutboxMessage>;
+  /** Códigos de verificación pendientes (clave = `${userId}:${canal}`) */
+  verifications: Record<string, VerificationRecord>;
+  /** Denuncias de clientes contra prestadores */
+  reports: Record<string, Report>;
+  /** Historial de suspensiones y bajas */
+  moderation: Record<string, ModerationEvent>;
+  /** Código de 4 números para cerrar cada trabajo en curso (clave = id del pedido). Solo lo ve el cliente. */
+  completionCodes: Record<string, CompletionCodeRecord>;
 };
 
 function emptyState(): DBState {
@@ -45,6 +68,12 @@ function emptyState(): DBState {
     notifications: {},
     loginAttempts: {},
     tracking: {},
+    applications: {},
+    outbox: {},
+    verifications: {},
+    reports: {},
+    moderation: {},
+    completionCodes: {},
   };
 }
 
@@ -78,14 +107,40 @@ function notify() {
   listeners.forEach((l) => l());
 }
 
+function persistNow() {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  return AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(state)).catch((e) =>
+    console.warn('[db] No se pudo guardar', e),
+  );
+}
+
+/** Agrupa escrituras seguidas (p. ej. el GPS en vivo) en un solo guardado. */
 function schedulePersist() {
   if (persistTimer) clearTimeout(persistTimer);
-  persistTimer = setTimeout(() => {
-    persistTimer = null;
-    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(state)).catch((e) =>
-      console.warn('[db] No se pudo guardar', e),
-    );
-  }, 200);
+  persistTimer = setTimeout(persistNow, 200);
+}
+
+/**
+ * Si la app se va a segundo plano o se cierra la pestaña con un guardado pendiente,
+ * se guarda ya: si no, el último cambio (una aprobación, un pedido) se perdería.
+ */
+let flushHooksInstalled = false;
+function installFlushHooks() {
+  if (flushHooksInstalled) return;
+  flushHooksInstalled = true;
+  const flushIfPending = () => {
+    if (persistTimer) void persistNow();
+  };
+  AppState.addEventListener('change', (next) => {
+    if (next !== 'active') flushIfPending();
+  });
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', flushIfPending);
+    window.addEventListener('beforeunload', flushIfPending);
+  }
 }
 
 /**
@@ -99,6 +154,7 @@ export function getById<T>(table: Record<string, T>, id: unknown): T | undefined
 
 export const db = {
   load() {
+    installFlushHooks();
     loadPromise ??= AsyncStorage.getItem(STORAGE_KEY).then((raw) => {
       state = parse(raw);
       notify();
@@ -125,13 +181,19 @@ export const db = {
     };
   },
 
+  /** Guarda ya. Para operaciones que no se pueden perder (registro, solicitudes, decisiones). */
+  flush() {
+    return persistNow();
+  },
+
   getVersion() {
     return version;
   },
 
   async reset() {
     state = emptyState();
-    await AsyncStorage.removeItem(STORAGE_KEY);
+    const keys = await AsyncStorage.getAllKeys();
+    await AsyncStorage.multiRemove([STORAGE_KEY, ...keys.filter((k) => k.startsWith(IDENTITY_KEY_PREFIX) || k.startsWith(APPLICATION_KEY_PREFIX))]);
     notify();
   },
 };

@@ -18,17 +18,16 @@ function icon(name: IconName) {
 
 /**
  * Pestañas según el modo:
- * - Cliente: Inicio (servicios), Pedidos, Perfil.
- * - Prestador: Inicio (pedidos que llegan), Trabajos, Perfil.
+ * - Cliente (como entra todo el mundo): Inicio, Servicios, Actividad (sus pedidos), Cuenta.
+ * - Trabajando (se entra desde Cuenta > Ofrecer servicios): Inicio (pedidos que llegan), Actividad (ofertas y trabajos), Cuenta.
  */
 export default function TabsLayout() {
   const { user } = useSession();
   const isProvider = user.mode === 'provider';
   const { data: notifications } = useQuery(api.listNotifications);
   const unread = notifications?.filter((n) => !n.read) ?? [];
-  const requestBadge = unread.filter((n) => n.kind === 'new_offer').length;
   const homeBadge = isProvider ? unread.filter((n) => n.kind === 'new_request').length : 0;
-  const jobsBadge = unread.filter((n) => n.kind === 'offer_accepted').length;
+  const activityBadge = unread.filter((n) => n.kind === (isProvider ? 'offer_accepted' : 'new_offer')).length;
 
   return (
     <Tabs
@@ -54,28 +53,18 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Protected guard={!isProvider}>
-        <Tabs.Screen
-          name="requests"
-          options={{
-            title: 'Mis pedidos',
-            tabBarLabel: 'Pedidos',
-            tabBarIcon: icon('clipboard-text-outline'),
-            tabBarBadge: requestBadge || undefined,
-          }}
-        />
+        <Tabs.Screen name="services" options={{ title: 'Servicios', tabBarIcon: icon('view-grid-outline') }} />
       </Tabs.Protected>
-      <Tabs.Protected guard={isProvider}>
-        <Tabs.Screen
-          name="jobs"
-          options={{
-            title: 'Mis trabajos',
-            tabBarLabel: 'Trabajos',
-            tabBarIcon: icon('toolbox-outline'),
-            tabBarBadge: jobsBadge || undefined,
-          }}
-        />
-      </Tabs.Protected>
-      <Tabs.Screen name="profile" options={{ title: 'Perfil', tabBarIcon: icon('account-circle-outline') }} />
+      <Tabs.Screen
+        name="activity"
+        options={{
+          title: isProvider ? 'Tus trabajos' : 'Tus pedidos',
+          tabBarLabel: 'Actividad',
+          tabBarIcon: icon(isProvider ? 'toolbox-outline' : 'clipboard-text-outline'),
+          tabBarBadge: activityBadge || undefined,
+        }}
+      />
+      <Tabs.Screen name="account" options={{ title: 'Cuenta', tabBarIcon: icon('account-circle-outline') }} />
     </Tabs>
   );
 }

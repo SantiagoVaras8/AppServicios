@@ -47,6 +47,10 @@ export function OfferStatusPill({ status }: { status: OfferStatus }) {
       return <Pill label="No elegida" tone="muted" />;
     case 'withdrawn':
       return <Pill label="Retirada" tone="muted" />;
+    case 'released':
+      return <Pill label="Cancelada por el cliente" tone="danger" />;
+    case 'expired':
+      return <Pill label="Caducó" tone="muted" />;
   }
 }
 
